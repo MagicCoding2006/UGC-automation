@@ -110,8 +110,9 @@ def state():
         mode=config.MODE, daily_budget=config.DAILY_BUDGET, auto_approve=config.AUTO_APPROVE,
         production_approved=db.one("SELECT COUNT(*) n FROM jobs WHERE status='approved' AND json_extract(spec,'$.model')!='demo'")['n'],
         timezone=os.getenv('UGC_TIMEZONE', 'America/Indiana/Indianapolis'),
-        config=dict(fal=bool(os.getenv('FAL_KEY')), tts=os.getenv('UGC_TTS_PROVIDER','fal'),
-            script=os.getenv('UGC_SCRIPT_PROVIDER','template'), resolution=config.RESOLUTION),
+        config=dict(fal=bool(os.getenv('FAL_KEY')), tts=os.getenv('UGC_TTS_PROVIDER','local'),
+            script=os.getenv('UGC_SCRIPT_PROVIDER','template'), resolution=config.RESOLUTION,
+            lip_sync=bool(os.getenv('UGC_LIPSYNC_RUNNER'))),
         analytics=analytics.report())
 
 

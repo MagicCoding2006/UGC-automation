@@ -7,7 +7,7 @@ COPY constraints.txt /opt/gpu-constraints.txt
 RUN pip install --no-cache-dir -c /opt/gpu-constraints.txt -r requirements.txt huggingface-hub==0.34.4
 COPY download_models.py /opt/download_models.py
 COPY entrypoint.sh /opt/entrypoint.sh
-RUN chmod +x /opt/entrypoint.sh
+RUN sed -i 's/\r$//' /opt/entrypoint.sh && chmod +x /opt/entrypoint.sh
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8188
 ENTRYPOINT ["/opt/entrypoint.sh"]

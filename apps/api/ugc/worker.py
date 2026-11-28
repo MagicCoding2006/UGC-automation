@@ -42,6 +42,8 @@ def process(job):
         if not all(assets):
             raise ValueError('Source asset was removed or is no longer approved')
         footage = None
+        lipsync_data = None
+        original_footage = None
         if MODELS[spec['model']]['type'] == 'talking':
             stage(job, 'portrait', 'Loading a consistent creator portrait')
             image, _, reused = providers.portrait(job, spec['creator'])
@@ -53,12 +55,22 @@ def process(job):
             stage(job, 'video', 'Generating Wan B-roll with CPU offload; one GPU job at a time')
             image = next((config.MEDIA/a['path'] for a in assets if a['kind']=='image'), None)
             footage, _, reused = providers.wan(job, image)
+        if spec.get('lip_sync'):
+            if spec['model'] == 'remix':
+                footage = config.MEDIA / assets[0]['path']
+                assets = []
+            original_footage = footage
+            stage(job, 'lip_sync', 'Aligning the mouth to the voiceover with local LatentSync')
+            footage, lipsync_data, reused = providers.lipsync(footage, audio)
+            db.event(job['id'], 'lip_sync', 'Reused lip-sync result' if reused else 'Local lip-sync pass completed')
         stage(job, 'edit', 'Editing vertical video, normalizing audio and burning captions')
         result = render(job, script, audio, footage, assets)
         stage(job, 'qa', 'Checking full decode, dimensions, duration and audio/video streams')
         qa = technical_qa(config.MEDIA/result['video'], result['duration'])
         result.update(script=script, voice=voice_data, model=spec['model'], creator=spec['creator']['name'],
             demo=spec['model']=='demo', source_footage=str(footage.relative_to(config.MEDIA)) if footage else None)
+        if lipsync_data:
+            result['lip_sync'] = dict(lipsync_data, original=str(original_footage.relative_to(config.MEDIA)))
         directory = config.MEDIA / job['id']
         (directory/'manifest.json').write_text(json.dumps(dict(creative_id=job['id'], batch_id=job['batch_id'], spec=spec,
             result=result, qa=qa, disclosure=script['disclosure']), indent=2))

@@ -6,12 +6,36 @@ import zipfile
 import pytest
 
 
+def test_wan_prompt_names_the_product():
+    from ugc.workflows import wan_workflow
+
+    product = {'name': 'The Everyday Bottle', 'description': 'A matte green reusable water bottle.'}
+    prompt = wan_workflow(product, 42)['4']['inputs']['text']
+    assert product['name'] in prompt
+    assert product['description'] in prompt
+    assert 'smartphone' not in prompt
+
+
+def test_talking_video_must_cover_speech(workspace, monkeypatch):
+    from ugc import render
+
+    monkeypatch.setattr(render, 'duration', lambda _: 10.0)
+    monkeypatch.setattr(render, 'probe', lambda _: {
+        'format': {'duration': '10.0'},
+        'streams': [{'codec_type': 'video', 'duration': '2.0'}],
+    })
+    job = {'id': 'test-short', 'spec': {'model': 'echomimic-flash'}}
+    with pytest.raises(ValueError, match='does not cover'):
+        render.render(job, {}, workspace / 'speech.wav', workspace / 'avatar.mp4', [])
+
+
 def test_matched_model_experiments(workspace,batch_spec,monkeypatch):
     from ugc import db,config
     from ugc.service import make_batch
     monkeypatch.setattr(config,'MODE','production')
     monkeypatch.setenv('FAL_KEY','test-no-network')
     batch_spec.experiment='model'
+    monkeypatch.setenv('UGC_PORTRAIT_URL', 'http://test.invalid')
     batch_spec.models=['fabric-480','fabric-720']
     batch_spec.count=6
     batch_spec.budget=100
@@ -45,6 +69,9 @@ def test_idempotency_and_snapshots(workspace,batch_spec):
     from ugc import db
     from ugc.service import make_batch
     first=make_batch(batch_spec,'idempotent')
+    legacy = first['spec'].copy()
+    del legacy['lip_sync']
+    db.execute('UPDATE batches SET spec=? WHERE id=?', (json.dumps(legacy), first['id']))
     assert make_batch(batch_spec,'idempotent')['id']==first['id']
     assert db.one('SELECT COUNT(*) n FROM jobs')['n']==3
     data=db.one('SELECT * FROM products WHERE id=?',('example-bottle',))['data']
@@ -54,6 +81,42 @@ def test_idempotency_and_snapshots(workspace,batch_spec):
     batch_spec.name='Different request'
     with pytest.raises(ValueError,match='different batch'):
         make_batch(batch_spec,'idempotent')
+
+
+def test_local_lipsync_remix_passes_footage_to_editor(workspace, batch_spec, monkeypatch):
+    from ugc import config, db, providers, worker
+    from ugc.service import make_batch
+
+    monkeypatch.setattr(config, 'MODE', 'production')
+    monkeypatch.setenv('UGC_LIPSYNC_RUNNER', '/local/render.py')
+    batch_spec.models, batch_spec.count, batch_spec.lip_sync = ['remix'], 1, True
+    batch_spec.asset_ids = ['talking-source']
+    db.execute('INSERT INTO assets VALUES(?,?,?,?,?,?,?,?)',
+               ('talking-source', batch_spec.product_id, 'video', 'source.mp4', 'Original', 'Synthetic performer', 1, time.time()))
+    source, voice, synced = (config.MEDIA / name for name in ('source.mp4', 'voice.wav', 'synced.mp4'))
+    monkeypatch.setattr(providers, 'voice', lambda *args: (voice, {'duration': 15}, False))
+
+    def apply_lipsync(video, audio):
+        assert (video, audio) == (source, voice)
+        return synced, {'model': 'LatentSync 1.5'}, False
+
+    def edit(job, script, audio, footage, assets):
+        assert (audio, footage, assets) == (voice, synced, [])
+        (config.MEDIA / job['id']).mkdir()
+        return {'video': f"{job['id']}/final.mp4", 'duration': 15.25}
+
+    monkeypatch.setattr(providers, 'lipsync', apply_lipsync)
+    monkeypatch.setattr(worker, 'render', edit)
+    monkeypatch.setattr(worker, 'technical_qa', lambda *args: {'passed': True})
+    make_batch(batch_spec)
+    job = db.claim('local-test')
+    worker.process(job)
+    finished = db.one('SELECT * FROM jobs WHERE id=?', (job['id'],))
+    assert finished['status'] == 'review'
+    assert finished['result']['source_footage'] == 'synced.mp4'
+    assert finished['result']['lip_sync']['original'] == 'source.mp4'
+    stages = [row['stage'] for row in db.rows('SELECT stage FROM events WHERE job_id=? ORDER BY id', (job['id'],))]
+    assert stages.index('lip_sync') < stages.index('edit')
 
 
 def test_queue_claims_are_exclusive_and_expired_lease_recovers(workspace,batch_spec):
@@ -176,6 +239,7 @@ def test_demo_mode_does_not_execute_old_production_jobs(workspace,batch_spec,mon
     from ugc.service import make_batch
     monkeypatch.setattr(config,'MODE','production')
     monkeypatch.setenv('FAL_KEY','no-network')
+    monkeypatch.setenv('UGC_PORTRAIT_URL', 'http://test.invalid')
     batch_spec.models=['fabric-480']
     batch_spec.budget=50
     make_batch(batch_spec)

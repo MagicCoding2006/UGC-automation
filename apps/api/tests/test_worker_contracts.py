@@ -49,3 +49,11 @@ def test_avatar_worker_accepts_and_deduplicates_jobs(tmp_path,monkeypatch):
         assert len(queued)==1
         assert c.get('/jobs/'+'b'*64,headers=headers).json()['status']=='queued'
         assert c.get('/jobs/'+'b'*64+'/result',headers=headers).status_code==409
+        log_url = '/jobs/' + 'b' * 64 + '/log'
+        assert c.get(log_url, headers=headers).status_code == 404
+        (queued[0] / 'inference.log').write_text('a' * 30000 + '\ninference failure')
+        assert c.get(log_url).status_code == 401
+        response = c.get(log_url, headers=headers)
+        assert response.status_code == 200
+        assert len(response.content) == 24000
+        assert response.text.endswith('inference failure')

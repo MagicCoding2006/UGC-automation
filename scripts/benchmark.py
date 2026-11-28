@@ -6,9 +6,9 @@ from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--product',required=True)
 p.add_argument('--creator',required=True)
-p.add_argument('--models',nargs='+',default=['fabric-480','fabric-720'])
+p.add_argument('--models',nargs='+',required=True)
 p.add_argument('--replicates',type=int,default=10)
-p.add_argument('--budget',type=float,default=75)
+p.add_argument('--budget',type=float,required=True)
 p.add_argument('--output',type=Path,default=Path('benchmark.json'))
 a=p.parse_args()
 if not 1<=a.replicates*len(a.models)<=1000:

@@ -1,31 +1,120 @@
 # Deployment
 
-## Fastest working production configuration
+## Resume at step 5 with self-hosted inference
 
-1. Copy the repository to the PC, install/start Docker Desktop with WSL2 or Docker Engine, and run `start.ps1` or `start.sh`.
-2. In the root `.env`, set `UGC_MODE=production` and your `FAL_KEY`. Keep `UGC_WORKER_CONCURRENCY=1`.
-3. Run `docker compose up -d --build api worker`. Open `http://localhost:8000`; use `UGC_TOKEN` from `.env` to sign in.
-4. Replace the example product. Enter verified claims, audience, price, contribution margin, hooks and CTA. Add your own product footage in Asset library and approve its rights.
-5. Start three 15-second Fabric 480p clips. Watch the review queue and inspect results before increasing volume.
+1. Start Docker Desktop (WSL2 on Windows) or Docker Engine (Linux).
+2. Keep the control app in demo mode while checking the installation.
+3. Run `docker compose ps` and `curl.exe -fsS http://localhost:8000/api/health` in PowerShell. On Linux use `curl`. Open `http://localhost:8000` and sign in with the `UGC_TOKEN` from the root `.env`.
+4. Set up a product with approved claims and footage. Upload an approved image of a fictional adult creator and select it as the creator's reference.
+5. For a local test, start Kokoro and EchoMimicV3 Flash. For an InfiniteTalk test, deploy a RunPod Pod with the instructions below.
+6. Submit one talking-video job and compare the raw footage and finished export with sound.
 
-This path needs no CUDA installation on the control PC. API keys stay in the backend. Installation never purchases credits or creates cloud infrastructure.
+### Step 5. Start the local avatar worker
 
-Five minutes of configuration is realistic with Docker already installed and a cached image. A clean Docker build, CUDA setup, account onboarding and tens of gigabytes of model downloads are additional time.
+EchoMimicV3 Flash uses a 1.3B checkpoint with eight sampling steps. This profile uses CPU offload and a 512×512 area budget that preserves the source portrait's aspect ratio. Reserve at least 24 GB of free disk for the checkpoints in addition to the container images. [EchoMimicV3 source](https://github.com/antgroup/echomimic_v3) · [Flash weights and license](https://huggingface.co/BadToBest/EchoMimicV3/tree/main/echomimicv3-flash-pro)
 
-## CPU speech: save GPU memory
-
-Set:
+In the root `.env`, set the following values and keep your existing `UGC_TOKEN` and `UGC_WORKER_TOKEN`.
 
 ```dotenv
+UGC_MODE=production
+FAL_KEY=
 UGC_TTS_PROVIDER=local
 UGC_VOICE_URL=http://voice:8091
+UGC_ECHO_URL=http://echo:8092
+UGC_ECHO_PROFILE=flash-512-8
+UGC_WORKER_CONCURRENCY=1
+UGC_SHARED_GPU=true
+UGC_AUTO_APPROVE=false
 ```
+
+```powershell
+docker compose --profile voice --profile echo up -d --build api worker voice echo
+docker compose logs -f echo
+docker compose exec -T worker python -c "import httpx; print(httpx.get('http://echo:8092/health').json())"
+```
+
+The first start builds FlashAttention and downloads the pinned model weights. Once the health check returns `ok: true`, select **EchoMimicV3 Flash**, the approved creator, and a count of one in ReelForge. Keep the worker on the internal Docker network. With one controller worker and `UGC_SHARED_GPU=true`, ReelForge requests that other ComfyUI workers release model memory before switching models. Consecutive jobs on the same ComfyUI worker can use its cached weights.
+
+### Step 5 alternative. Build and deploy InfiniteTalk on a RunPod Pod
+
+Use one RunPod on-demand Pod and the upstream FP8 checkpoint. The Pod's HTTPS proxy serves the avatar API directly. For a comparison under $1/hr, RunPod lists the **48 GB L40** at **$0.82/hr**. A **32 GB RTX 5090** is also a candidate when a Community host is available within the cap. Our **48 GB A40** reached denoising at 480p and took over three minutes for its first sampling step. The trial ended before it produced video. GPU rate, available RAM and inventory depend on the host. [RunPod Pods](https://docs.runpod.io/pods/overview) · [RunPod pricing](https://www.runpod.io/pricing) · [InfiniteTalk FP8 instructions](https://github.com/MeiGen-AI/InfiniteTalk#3-run-with-the-quantization-model-only-support-run-with-single-gpu)
+
+InfiniteTalk and Wan 2.1 are Apache-2.0. The audio encoder is MIT. InfiniteTalk's developer reports improved lip synchronization over MultiTalk, which still needs to be checked on our portrait and Kokoro speech. LTX-2.5 is a comparison candidate with audio-conditioned video, a 22B guided pipeline and a separate revenue-conditioned model license. HunyuanVideo-Avatar reports a slow 24 GB mode and its license excludes the EU, UK and South Korea. Neither alternative has been run with this pipeline. [InfiniteTalk weights](https://huggingface.co/MeiGen-AI/InfiniteTalk) · [Wan weights](https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-480P) · [Audio encoder](https://huggingface.co/TencentGameMate/chinese-wav2vec2-base) · [LTX pipelines](https://github.com/Lightricks/LTX-2) · [LTX weights and terms](https://huggingface.co/Lightricks/LTX-2.5) · [HunyuanVideo-Avatar](https://github.com/Tencent-Hunyuan/HunyuanVideo-Avatar) · [Hunyuan license](https://github.com/Tencent-Hunyuan/HunyuanVideo-Avatar/blob/main/LICENSE)
+
+Build on a Linux Docker builder or Docker Desktop in Linux container mode. This downloads CUDA image layers and dependencies. Model files download later on the GPU host.
 
 ```bash
-docker compose --profile voice up -d --build api worker voice
+docker build --tag YOUR_REGISTRY/reelforge-avatar:fp8-smoke workers/infinitetalk
+docker push YOUR_REGISTRY/reelforge-avatar:fp8-smoke
 ```
 
-Kokoro runs on CPU with four threads and a 4 GB memory limit. It shares no VRAM with video inference. First use downloads model files into the persistent voice cache. It uses bundled synthetic voices, not voice cloning. To revert, set `UGC_TTS_PROVIDER=fal` and recreate API/worker.
+Use that image in a custom Pod template. For a private image, add your container registry credentials in RunPod. Attach an **80 GB network volume** at `/workspace` in the same data center, and expose container port **8092** as an HTTP port through RunPod's HTTPS proxy. Use a network volume to keep weights and job state across Pod replacement. The root `.env` stays on the control machine. Set only these values in the Pod.
+
+```dotenv
+AVATAR_VOLUME_PATH=/workspace
+AVATAR_QUANT=fp8
+AVATAR_STEPS=40
+AVATAR_SIZE=infinitetalk-480
+AVATAR_PERSISTENT_PARAMS=0
+UGC_WORKER_TOKEN=copy_the_existing_worker_token_from_root_env
+```
+
+The entrypoint puts checkpoints, cache and job state under `/workspace`. Give the image itself container disk capacity separately. Wait for model downloads to finish and verify readiness from the control machine.
+
+```powershell
+curl.exe -fsS https://YOUR_POD_ID-8092.proxy.runpod.net/health
+```
+
+Set a stop time before launching. Budget for model downloads, image startup, failed attempts and volume charges. Stop the Pod after collecting the result and logs. A retained volume continues to incur storage charges. To compare quality on the same portrait and script, test `AVATAR_SIZE=infinitetalk-720` with a new controller profile label. Increase `AVATAR_PERSISTENT_PARAMS` only after measuring headroom at the chosen resolution. For the full-precision worker, leave `AVATAR_QUANT` empty and provision at least 120 GB of model storage plus more host RAM. [RunPod storage](https://docs.runpod.io/pods/storage/types)
+
+### Step 6. Connect the app and verify a clip
+
+For InfiniteTalk, update the root `.env` after the Pod health check passes. Enter the Pod's actual hourly quote. Both avatar routes can start with an uploaded portrait.
+
+```dotenv
+UGC_MODE=production
+FAL_KEY=
+UGC_TTS_PROVIDER=local
+UGC_VOICE_URL=http://voice:8091
+UGC_AVATAR_TRANSPORT=http
+UGC_AVATAR_URL=https://YOUR_POD_ID-8092.proxy.runpod.net
+UGC_AVATAR_PROFILE=infinitetalk-fp8-480-40
+UGC_GPU_HOURLY=0.50
+UGC_WORKER_CONCURRENCY=1
+UGC_MAX_ATTEMPTS=1
+UGC_AUTO_APPROVE=false
+```
+
+```powershell
+docker compose --profile voice up -d --build api worker voice
+docker compose ps
+docker compose exec -T worker python -c "import httpx; print(httpx.get('http://voice:8091/health').json())"
+```
+
+In the app, choose the product and creator, select **InfiniteTalk**, and set count to 1 and duration to 15 seconds. Use the app's displayed first-pass quote to set the batch budget. The app budgets for the job, while the Pod invoice also includes time spent starting, downloading, compiling if applicable and idling. The voice model initializes on the first request.
+
+On the Pod, record GPU memory samples while the clip renders. Stop sampling with Ctrl+C after the job.
+
+```bash
+nvidia-smi --query-gpu=timestamp,name,memory.total,memory.used,utilization.gpu --format=csv -lms 500 | tee /workspace/smoke-gpu.csv
+```
+
+Review `/workspace/outputs/<job-key>/state.json` and `inference.log`. The worker limits inference to 3500 seconds and the controller polls for up to one hour. An interrupted controller can reconnect using the retained job key. Keep the endpoint, profile label and workspace fixed while reconciling a job. Review the video with sound, check mouth timing on plosives, identity drift, artifacts and captions, then approve and export. Record elapsed app time, worker runtime, sampled peak VRAM, actual billed spend and the export's duration and dimensions.
+
+On HTTP workers, `GET /jobs/<job-key>/log` returns the latest inference output when called with the worker bearer token.
+
+### Step 7. Enable optional automatic portraits
+
+Set `UGC_PORTRAIT_URL=http://portrait:8188` and run the dedicated ComfyUI profile on a GPU-capable controller. It downloads only the pinned SDXL checkpoint. An approved uploaded portrait bypasses the generator. Creators with the same description reuse a seeded portrait across batches, so use distinctive descriptions for different fictional creators. Keep ComfyUI on the private Docker network. Confirm this profile's GPU fit separately before using it on the 5070. [SDXL model and OpenRAIL++ terms](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0)
+
+```powershell
+docker compose --profile voice --profile portrait up -d --build api worker voice portrait
+docker compose exec -T worker python -c "import httpx; print(httpx.get('http://portrait:8188/system_stats').status_code)"
+```
+
+### Step 8. Benchmark within the approved budget
+
+Keep the same portrait and product and record each result's settings and review decision. Calculate **cost per accepted export** as total billed GPU and storage spend for the run, including failed and rejected attempts, divided by accepted exports. If zero exports pass review, record the full spend and a zero acceptance count. Compare cold and warm runs before scaling. Consider RunPod Serverless once the container and output are validated. Start with zero active workers and a maximum of one. Account for cold-start billing, storage and the inline video response size. [RunPod Serverless pricing](https://docs.runpod.io/serverless/pricing)
 
 ## RTX 5070: optional local B-roll
 
@@ -41,6 +130,8 @@ The worker uses a CUDA 12.8 / PyTorch 2.8 image, since the RTX 50-series needs B
 ```dotenv
 UGC_COMFY_URL=http://comfyui:8188
 UGC_LOCAL_HOURLY=0.10
+# Verified on the 12 GB RTX 5070 Laptop with 24 GB allocated to WSL.
+UGC_WAN_CPU_VAE=false
 ```
 
 ```bash
@@ -50,67 +141,17 @@ docker compose logs -f comfyui
 
 On first start, the worker downloads the 5B diffusion checkpoint, FP8 text encoder and VAE at pinned Hugging Face revisions. Reserve **at least 40 GB free disk** for downloads/caches and model files, plus space for images/outputs. They are not bundled. Download time depends on bandwidth. Docker's image storage also needs free disk.
 
-Defaults: 480×832 portrait, 81 frames (about 3.4 seconds at 24 fps), 20 steps, one job, `--lowvram`, `--cpu-vae`, tiled VAE decode, no custom nodes. Short motion clips are reused/looped under the voiceover and exported at the control app's configured size. Upscaling the final file does not add model detail.
+The graph generates 480×832 portrait footage, 81 frames at 24 fps, with 20 steps. ComfyUI uses `--lowvram` and tiled decoding with core nodes. On the 12 GB RTX 5070 Laptop, GPU decoding produced complete clips in 8m 26s cold and 3m 33s warm through ReelForge. The CPU decode run was stopped at 20 minutes. Short motion clips loop under the voiceover and are exported at the controller's configured size. The export can be upscaled from the generated resolution.
 
-The official ComfyUI guide describes 5B offloading on 8 GB VRAM; the 12 GB profile here is a conservative starting point, **not a measured 5070 memory guarantee**. Host RAM, drivers and background applications matter. If you hit an OOM:
+The first RTX 5070 Laptop run hit a WSL out-of-memory kill at the default 16 GB limit. On a 32 GB Windows host, the retry reached denoising and decoding after setting `memory=24GB` and `swap=16GB` under `[wsl2]` in `%UserProfile%\.wslconfig` and restarting WSL and Docker Desktop. [Microsoft WSL configuration](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)
+
+If you hit an OOM:
 
 - Close other GPU applications, keep one worker, and avoid loading Ollama on that GPU.
 - In `apps/api/ugc/workflows.py`, lower `length` to 49 or lower dimensions in multiples of 32, then rebuild the control image.
 - Inspect `docker compose logs comfyui` and the job's provider prompt ID. Resume only after resolving the failure; do not blindly resubmit uncertain jobs.
 
 The ComfyUI service stays on the internal Docker network. A standalone deployment is also included in `workers/comfyui/compose.yaml`, bound only to loopback. It is an inference dependency, not a public web service.
-
-## Dedicated cloud avatar worker
-
-The `workers/infinitetalk/` directory is a complete container build context: pinned upstream source, model downloader, authenticated async HTTP API and one-at-a-time inference. Start with **48+ GB GPU, 64+ GB host RAM, 120+ GB free model/cache disk**. These are conservative provisioning suggestions pending benchmarks, not minimum-memory claims.
-
-On a Linux GPU host with Docker GPU support:
-
-```bash
-cd workers/infinitetalk
-# Put the same long UGC_WORKER_TOKEN as the control app into this host's environment.
-docker compose up -d --build
-```
-
-The compose binding is `127.0.0.1:8092`; use a private network, an authenticated HTTPS reverse proxy, or the provider's HTTPS container port proxy. When deploying the image directly on RunPod Pods, expose container HTTP port **8092**, attach storage at `/models` and `/cache`, and set `UGC_WORKER_TOKEN`. Configure the control app:
-
-```dotenv
-UGC_AVATAR_TRANSPORT=http
-UGC_AVATAR_URL=https://your-private-worker-host
-UGC_WORKER_TOKEN=the_same_long_worker_token
-UGC_GPU_HOURLY=your_effective_hourly_rate
-```
-
-The root `.env.example` contains a placeholder `http://avatar:8092`; there is no root-compose avatar service. Replace this URL when enabling InfiniteTalk.
-
-For local testing of the remote service, use a private tunnel. If the controller is inside Docker, make sure the tunnel is reachable from that container; a Linux tunnel bound only to host loopback is not automatically reachable through the Docker bridge.
-
-Jobs submit to `/jobs`, poll `/jobs/{key}` and download `/jobs/{key}/result`. Keys are persisted on the GPU host; a lost HTTP response reconnects to the same generation. Inputs are bounded to 20 MB each and audio to 45 seconds. Inference has a 3500-second timeout. One subprocess per generation releases GPU memory after completion; it reloads the model each time. Benchmark before optimizing to a warm persistent pipeline.
-
-**This worker has not been executed with real CUDA/model weights in the build environment.** FlashAttention compilation, upstream compatibility and target-GPU peak memory must be validated on the host. Source and model revisions are pinned; some upstream Python dependencies still have transitive ranges. Freeze a known-working image digest after your first successful benchmark.
-
-## RunPod Serverless: avoid idle GPU rental
-
-The same image includes `runpod_handler.py`; the control app has a native async RunPod transport with retained job IDs.
-
-1. Build/push the image from `workers/infinitetalk/` to your container registry. Prefer a Linux build host with enough RAM for FlashAttention compilation.
-2. Create a queue-based GPU Serverless endpoint using that image. Set `AVATAR_SERVERLESS=true`, `RUNPOD_VOLUME_PATH=/runpod-volume`, **active workers=0**, **maximum workers=1**, GPU memory at least 48 GB initially, and a job execution timeout of at least 3500 seconds. Set an appropriate provider spending limit too.
-3. Attach a persistent network volume with at least 120 GB free capacity. The entrypoint maps `/models` and `/cache` into it. Prewarm/download weights once. Cold starts can be expensive if every worker redownloads all weights.
-4. Set the controller:
-
-```dotenv
-UGC_AVATAR_TRANSPORT=runpod
-RUNPOD_API_KEY=your_runpod_key
-RUNPOD_ENDPOINT_ID=your_endpoint_id
-UGC_GPU_HOURLY=your_actual_serverless_hourly_equivalent
-UGC_TTS_PROVIDER=local
-```
-
-5. Upload an approved creator reference or retain a `FAL_KEY` for portrait creation. Choose InfiniteTalk in the batch builder. Run one clip before a benchmark batch.
-
-The handler returns inline base64 video, suitable for the short 15–30-second ads in this app. A high-volume or longer-video deployment should return presigned object-storage URLs instead; the default worker does not configure an S3 account. Serverless result retention is finite. Resume interrupted downloads promptly; an expired result needs manual reconciliation, not an automatic new paid submission.
-
-Execution-time estimates exclude some model startup, idle and volume costs. Reconcile actual billed totals. Scale-to-zero avoids idle GPU rental after shutdown, but does not eliminate cold-start or storage charges. [Official worker overview](https://docs.runpod.io/serverless/workers/overview).
 
 ## Ollama script selection
 

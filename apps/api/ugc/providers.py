@@ -1,14 +1,18 @@
 import base64
+import hashlib
 import json
 import mimetypes
 import os
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 import httpx
 from . import accounting, config, db
 from .creative import cache_key
+from .registry import AVATAR_SETTINGS
 
 
 class NeedsAttention(RuntimeError):
@@ -126,8 +130,34 @@ def cache_put(key, path, data):
     return path, data
 
 
+def lipsync(video, audio):
+    runner = os.getenv('UGC_LIPSYNC_RUNNER', '')
+    if not Path(runner).is_file():
+        raise NeedsAttention('Start the local LatentSync worker before resuming this job.')
+    digests = []
+    for source in (video, audio):
+        with source.open('rb') as stream:
+            digests.append(hashlib.file_digest(stream, 'sha256').hexdigest())
+    key = cache_key('latentsync-1.5-v1', *digests)
+    cached = cache_get(key)
+    if cached:
+        return *cached, True
+    if duration(audio) - duration(video) > .5:
+        raise ValueError('The talking video must cover the new voiceover.')
+    output = config.MEDIA / (key + '.mp4')
+    with TemporaryDirectory(dir=config.MEDIA) as folder:
+        draft = Path(folder) / 'result.mp4'
+        report = Path(folder) / 'report.json'
+        run([sys.executable, runner, '--video', video, '--audio', audio, '--output', draft,
+             '--report', report], timeout=1800)
+        data = json.loads(report.read_text())
+        draft.replace(output)
+        cache_put(key, output, data)
+    return output, data, False
+
+
 def voice(job, script, creator):
-    provider = 'demo' if job['spec']['model'] == 'demo' else os.getenv('UGC_TTS_PROVIDER', 'fal')
+    provider = 'demo' if job['spec']['model'] == 'demo' else os.getenv('UGC_TTS_PROVIDER', 'local')
     key = cache_key('voice-v2', provider, script['text'], creator['voice'])
     cached = cache_get(key)
     if cached:
@@ -152,10 +182,12 @@ def voice(job, script, creator):
         response.raise_for_status()
         target.write_bytes(response.content)
         accounting.settle(sid)
-    else:
+    elif provider == 'fal':
         result = fal(job, 'voice', 'fal-ai/kokoro/american-english',
             dict(prompt=script['text'], voice=creator['voice'], speed=1), max(.01, len(script['text']) / 1000 * .05), key)
         checked_download(result['audio']['url'], target)
+    else:
+        raise ValueError('Unknown speech provider: ' + provider)
     data = dict(duration=duration(target), provider=provider, voice=creator['voice'])
     cache_put(key, target, data)
     return target, data, False
@@ -168,34 +200,47 @@ def portrait(job, creator):
         if not asset or asset['kind'] != 'image':
             raise ValueError('Creator reference must be an approved image')
         return config.MEDIA / asset['path'], {}, True
-    key = cache_key('portrait-v1', creator['description'])
+    from .workflows import portrait_workflow
+    base = os.getenv('UGC_PORTRAIT_URL', '').rstrip('/')
+    if not base:
+        raise ValueError('Upload an approved reference image or configure UGC_PORTRAIT_URL')
+    key = cache_key('portrait-sdxl-v1', creator['description'])
     cached = cache_get(key)
     if cached:
         return *cached, True
     target = config.MEDIA / (key + '.png')
-    result = fal(job, 'portrait', 'fal-ai/flux/schnell', dict(prompt=creator['description'] +
-        ', original fictional person, realistic skin texture, no product, no text, no logos',
-        image_size=dict(width=576, height=1024), num_images=1, num_inference_steps=4, seed=job['spec']['seed']), .02, key)
-    checked_download(result['images'][0]['url'], target)
-    cache_put(key, target, {})
-    return target, {}, False
+    # Keep the same fictional face across hook, model and seed experiments.
+    workflow = portrait_workflow(creator['description'], int(key[:8], 16))
+    release_comfy_models(job, 'portrait', 'UGC_COMFY_URL')
+    with httpx.Client(timeout=120, headers={'Authorization': 'Bearer ' + config.WORKER_TOKEN}) as client:
+        return comfy_render(job, client, base, workflow, 'portrait', .02, key, target)
 
 
 def talking(job, image, audio, seconds, model):
-    key = cache_key('talking-v2', job['spec']['model'], image.name, audio.name, job['spec']['seed'])
+    model_id = job['spec']['model']
+    settings = AVATAR_SETTINGS.get(model_id)
+    profile = model.get('profile', '')
+    if settings and profile != os.getenv(settings[1], ''):
+        raise NeedsAttention('Restore the avatar profile recorded for this job before resuming')
+    parts = ('talking-v2', model_id, image.name, audio.name, job['spec']['seed'])
+    key = cache_key(*parts, profile) if profile else cache_key(*parts)
     cached = cache_get(key)
     if cached:
         return *cached, True
     target = config.MEDIA / (key + '.mp4')
-    if job['spec']['model'] == 'infinitetalk':
+    if settings:
+        url_env, _, rate_env, default_rate = settings
+        rate = float(os.getenv(rate_env, default_rate))
         # The remote worker caches by key, preventing duplicate inference after network failures.
-        sid = accounting.reserve(job, 'avatar', float(os.getenv('UGC_GPU_HOURLY', '.75')) * 1, key)
+        sid = accounting.reserve(job, 'avatar', rate, key)
         started = time.monotonic()
-        if os.getenv('UGC_AVATAR_TRANSPORT','http') == 'runpod':
+        if model_id == 'infinitetalk' and os.getenv('UGC_AVATAR_TRANSPORT', 'http') == 'runpod':
             runpod_avatar(job,key,image,audio,target,sid)
             cache_put(key,target,dict(duration=duration(target)))
             return target,dict(duration=duration(target)),False
-        base = os.environ['UGC_AVATAR_URL'].rstrip('/')
+        if model_id == 'echomimic-flash':
+            release_comfy_models(job, 'avatar', 'UGC_COMFY_URL', 'UGC_PORTRAIT_URL')
+        base = os.environ[url_env].rstrip('/')
         with httpx.Client(timeout=120, headers={'Authorization': 'Bearer '+config.WORKER_TOKEN}) as client:
             with image.open('rb') as img, audio.open('rb') as wav:
                 response = client.post(base+'/jobs',data=dict(key=key,seed=str(job['spec']['seed'])),
@@ -206,12 +251,14 @@ def talking(job, image, audio, seconds, model):
                 response.raise_for_status()
                 status = response.json()
                 if status['status']=='failed':
+                    if status.get('runtime_seconds') is not None:
+                        accounting.settle(sid, status['runtime_seconds']/3600*rate, 'failed runtime estimate; idle/storage excluded')
                     raise NeedsAttention(status['error']+'; inspect GPU host logs before retrying.')
                 if status['status']=='completed':
                     response = client.get(base+'/jobs/'+key+'/result')
                     response.raise_for_status()
                     target.write_bytes(response.content)
-                    accounting.settle(sid, status['runtime_seconds']/3600*float(os.getenv('UGC_GPU_HOURLY','.75')), 'runtime estimate; idle/storage excluded')
+                    accounting.settle(sid, status['runtime_seconds']/3600*rate, 'runtime estimate; idle/storage excluded')
                     break
                 time.sleep(3)
             else:
@@ -275,12 +322,14 @@ def runpod_avatar(job,key,image,audio,target,sid):
 
 def wan(job, image=None):
     from .workflows import wan_workflow
-    key = cache_key('wan-v1', job['spec']['product']['description'], image.name if image else None, job['spec']['seed'])
+    product = job['spec']['product']
+    key = cache_key('wan-v2', product['name'], product['description'], image.name if image else None, job['spec']['seed'])
     cached = cache_get(key)
     if cached:
         return *cached, True
     target = config.MEDIA / (key + '.mp4')
     base = os.getenv('UGC_COMFY_URL', 'http://localhost:8188').rstrip('/')
+    release_comfy_models(job, 'broll', 'UGC_PORTRAIT_URL')
     with httpx.Client(timeout=120, headers={'Authorization': 'Bearer ' + config.WORKER_TOKEN}) as client:
         reference = None
         if image:
@@ -288,37 +337,55 @@ def wan(job, image=None):
                 response = client.post(base+'/upload/image', files={'image': (image.name, file)}, data={'overwrite': 'true'})
             response.raise_for_status()
             reference = response.json()['name']
-        workflow = wan_workflow(job['spec']['product'], job['spec']['seed'], reference)
-        sid = accounting.reserve(job, 'broll', float(os.getenv('UGC_LOCAL_HOURLY', '.10')), key)
-        existing = db.one('SELECT * FROM requests WHERE key=?', (key,))
-        if existing and existing['state'] == 'submitting':
-            raise NeedsAttention('ComfyUI submission uncertain; inspect the queue before reconciling request ' + key)
-        if existing:
-            pid = existing['data']['prompt_id']
-        else:
-            db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?)', (key, job['id'], 'comfyui', '{}', 'submitting', time.time()))
-            response = client.post(base+'/prompt', json=dict(prompt=workflow, client_id=key))
-            response.raise_for_status()
-            pid = response.json()['prompt_id']
-            db.execute("UPDATE requests SET data=?,state='queued' WHERE key=?", (json.dumps(dict(prompt_id=pid)), key))
-        started = time.monotonic()
-        while time.monotonic()-started < 3600:
-            response = client.get(base+'/history/'+pid)
-            response.raise_for_status()
-            history = response.json().get(pid)
-            if history:
-                if history.get('status', {}).get('status_str') == 'error':
-                    raise NeedsAttention('ComfyUI failed. Check worker logs, lower resolution/frames if out of memory. Request: ' + key)
-                outputs = history.get('outputs', {})
-                files = [v for output in outputs.values() for name in ('images', 'gifs', 'videos') for v in output.get(name, []) if v.get('filename', '').endswith('.mp4')]
-                if not files:
-                    raise ValueError('ComfyUI finished but returned no MP4. Check SaveVideo node.')
-                result = client.get(base+'/view', params=files[0])
-                result.raise_for_status()
-                target.write_bytes(result.content)
-                db.execute("UPDATE requests SET state='done' WHERE key=?", (key,))
-                accounting.settle(sid)  # Includes an hour reserved, until billing reconciliation.
-                cache_put(key, target, dict(duration=duration(target)))
-                return target, dict(duration=duration(target)), False
-            time.sleep(3)
+        workflow = wan_workflow(product, job['spec']['seed'], reference)
+        return comfy_render(job, client, base, workflow, 'broll', float(os.getenv('UGC_LOCAL_HOURLY', '.10')), key, target)
+
+
+def release_comfy_models(job, stage, *url_variables):
+    if os.getenv('UGC_SHARED_GPU', '').lower() != 'true':
+        return
+    for variable in url_variables:
+        base = os.getenv(variable, '').rstrip('/')
+        if base:
+            try:
+                httpx.post(base + '/free', json={'unload_models': True, 'free_memory': True},
+                           headers={'Authorization': 'Bearer ' + config.WORKER_TOKEN}, timeout=8).raise_for_status()
+            except httpx.HTTPError:
+                db.event(job['id'], stage, 'Could not release ComfyUI model memory', 'warning')
+
+
+def comfy_render(job, client, base, workflow, stage, estimate, key, target):
+    sid = accounting.reserve(job, stage, estimate, key)
+    existing = db.one('SELECT * FROM requests WHERE key=?', (key,))
+    if existing and existing['state'] == 'submitting':
+        raise NeedsAttention('ComfyUI submission uncertain; inspect the queue before reconciling request ' + key)
+    if existing:
+        pid = existing['data']['prompt_id']
+    else:
+        db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?)', (key, job['id'], 'comfyui', '{}', 'submitting', time.time()))
+        response = client.post(base+'/prompt', json=dict(prompt=workflow, client_id=key))
+        response.raise_for_status()
+        pid = response.json()['prompt_id']
+        db.execute("UPDATE requests SET data=?,state='queued' WHERE key=?", (json.dumps(dict(prompt_id=pid)), key))
+    started = time.monotonic()
+    while time.monotonic()-started < 3600:
+        response = client.get(base+'/history/'+pid)
+        response.raise_for_status()
+        history = response.json().get(pid)
+        if history:
+            if history.get('status', {}).get('status_str') == 'error':
+                raise NeedsAttention('ComfyUI failed. Check worker logs, lower resolution/frames if out of memory. Request: ' + key)
+            outputs = history.get('outputs', {})
+            files = [v for output in outputs.values() for name in ('images', 'gifs', 'videos') for v in output.get(name, []) if v.get('filename', '').endswith(target.suffix)]
+            if not files:
+                raise ValueError('ComfyUI finished but returned no ' + target.suffix)
+            result = client.get(base+'/view', params=files[0])
+            result.raise_for_status()
+            target.write_bytes(result.content)
+            db.execute("UPDATE requests SET state='done' WHERE key=?", (key,))
+            accounting.settle(sid)  # Includes an hour reserved, until billing reconciliation.
+            metadata = dict(duration=duration(target)) if target.suffix == '.mp4' else {}
+            cache_put(key, target, metadata)
+            return target, metadata, False
+        time.sleep(3)
     raise NeedsAttention('ComfyUI timeout. Inspect the retained prompt before retrying.')

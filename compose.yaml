@@ -35,14 +35,59 @@ services:
     profiles: ["voice"]
     build: ./workers/voice
     env_file: .env
+    environment:
+      RUNPOD_API_KEY: ""
     volumes:
       - voice-cache:/models
       - voice-output:/outputs
     restart: unless-stopped
     mem_limit: 4g
+  echo:
+    profiles: ["echo"]
+    build:
+      context: ./workers/infinitetalk
+      target: echomimic
+    environment:
+      UGC_WORKER_TOKEN: ${UGC_WORKER_TOKEN:-}
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '60'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - echo-models:/models
+      - echo-output:/outputs
+    restart: unless-stopped
+  portrait:
+    profiles: ["portrait"]
+    build: ./workers/comfyui
+    environment:
+      COMFY_MODEL: sdxl
+      COMFY_CPU_VAE: 'false'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '60'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - portrait-models:/opt/ComfyUI/models
+      - portrait-output:/opt/ComfyUI/output
+    restart: unless-stopped
   comfyui:
     profiles: ["gpu"]
     build: ./workers/comfyui
+    environment:
+      COMFY_CPU_VAE: ${UGC_WAN_CPU_VAE:-true}
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '60'
     deploy:
       resources:
         reservations:
@@ -61,5 +106,9 @@ volumes:
   studio-data:
   voice-cache:
   voice-output:
+  echo-models:
+  echo-output:
+  portrait-models:
+  portrait-output:
   wan-models:
   wan-output:

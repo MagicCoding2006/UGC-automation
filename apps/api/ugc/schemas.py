@@ -51,7 +51,7 @@ class Creator(BaseModel):
     generated: bool = True
 
 
-ModelID = Literal['demo', 'remix', 'fabric-480', 'fabric-720', 'infinitetalk', 'wan-local']
+ModelID = Literal['demo', 'remix', 'fabric-480', 'fabric-720', 'infinitetalk', 'echomimic-flash', 'wan-local']
 
 
 class Batch(BaseModel):
@@ -66,6 +66,7 @@ class Batch(BaseModel):
     seed: int = Field(default=42, ge=0, le=2147483647)
     hook_index: int = Field(default=0, ge=0)
     caption_style: Literal['bold', 'minimal'] = 'bold'
+    lip_sync: bool = False
     # Human-provided footage can be reused; it must be approved and rights-recorded.
     asset_ids: list[str] = Field(default_factory=list, max_length=30)
 

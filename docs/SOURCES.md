@@ -13,12 +13,14 @@ Checked during implementation on 2026-11-23. These are primary upstream referenc
 | Kokoro code | https://github.com/hexgrad/kokoro | Lightweight synthetic speech, Apache-2.0 |
 | Kokoro weights | https://huggingface.co/hexgrad/Kokoro-82M | Synthetic voices and model card |
 | Hosted Kokoro schema | https://fal.ai/models/fal-ai/kokoro/american-english/api | Prompt, voice, speed and audio result mapping |
-| Hosted portrait schema | https://fal.ai/models/fal-ai/flux/schnell/api | Original fictional portrait input/output mapping |
-| FLUX schnell model | https://huggingface.co/black-forest-labs/FLUX.1-schnell | Apache-2.0 model card; used through provider |
+| SDXL base | https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0 | Local seeded creator portraits, OpenRAIL++ terms |
 | Fabric schema | https://fal.ai/models/veed/fabric-1.0/api | Image/audio-driven talking video input/output and resolution tiers |
 | Fabric pricing | https://fal.ai/models/veed/fabric-1.0 | $0.08/s 480p and $0.15/s 720p baseline; provider commercial terms |
 | InfiniteTalk | https://github.com/MeiGen-AI/InfiniteTalk | Dedicated speech-driven portrait worker, Apache-2.0 model release |
 | InfiniteTalk model | https://huggingface.co/MeiGen-AI/InfiniteTalk | Single-person audio-conditioning checkpoint |
+| EchoMimicV3 | https://github.com/antgroup/echomimic_v3 | 1.3B speech-driven portrait animation and Flash inference |
+| EchoMimicV3 Flash checkpoint | https://huggingface.co/BadToBest/EchoMimicV3/tree/main/echomimicv3-flash-pro | Flash-Pro weights, Apache-2.0 |
+| Wan 2.1 Fun | https://huggingface.co/alibaba-pai/Wan2.1-Fun-V1.1-1.3B-InP | Base model used by the Flash CLI, Apache-2.0 |
 | Wan 2.1 base | https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-480P | Upstream InfiniteTalk base model dependency |
 | Wav2vec base | https://huggingface.co/TencentGameMate/chinese-wav2vec2-base | Upstream InfiniteTalk audio encoder; retain its model license |
 | RunPod job operations | https://docs.runpod.io/serverless/endpoints/send-requests | Async queue transport, persistent job ID/status polling |
@@ -32,11 +34,13 @@ The old `fal-ai/infinitalk` page was marked **deprecated / no longer supported**
 - ComfyUI: `72212fef660bcd7d9702fa52011d089c027a64d8` (v0.3.59, native Wan 5B support; its SaveVideo node schema matches the included workflow)
 - Wan 2.2 repackaged weights: `5df3a4a3ed0628002308022198249dbbbd045d09`
 - InfiniteTalk source: `50aa0a94184315407a991ae804d9b58d6d311ba8`
+- EchoMimicV3 source: `7e89489ca51c0d008fc1963ec6c03fc5bd0b9397`
+- EchoMimicV3 Flash weights: `311e176905a8c4c24b240b530488fe636ce4d249`
 - Wan 2.1 I2V base: `6b73f84e66371cdfe870c72acd6826e1d61cf279`
 - InfiniteTalk weights: `d59847ebdacf19245bfca3fb23311c0cada8378a`
 - Wav2vec base: `3991242c806928916fff4a8c0e4f76acf661b743`; safetensors override from the upstream-recommended `refs/pr/1` (a mutable PR ref; pin/freeze the resulting image for production).
 
-See Dockerfiles and download scripts for exact dependencies. Core control dependencies and frontend packages are version-pinned; `package-lock.json` records the frontend resolution. GPU upstream requirements include transitive dependency ranges, so freeze an image digest after validating it on real hardware. GPU images have not been built or benchmarked in the implementation environment.
+See Dockerfiles and download scripts for exact dependencies. Core control dependencies and frontend packages are version-pinned. The frontend resolution is recorded in `package-lock.json`. GPU upstream requirements include transitive dependency ranges. Save the image digest alongside each GPU benchmark so it can be repeated.
 
 ## Application dependencies and attribution
 

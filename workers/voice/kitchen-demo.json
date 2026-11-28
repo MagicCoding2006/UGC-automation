@@ -1,0 +1,13 @@
+{
+  "name": "Kitchen demo · conversational",
+  "direction": "A friendly American woman in her late twenties or thirties showing a product to one person at her kitchen counter. Start with an audible smile and a small lift on the greeting. Settle immediately into her comfortable speaking register. Keep the energy in the words and clear phrasing. Give the main product detail one light emphasis, then end with a quick, genuine question. Keep the voice warm, grounded, moderately paced and connected, with short natural breaths and restrained pitch changes.",
+  "seed": 1377,
+  "max_attempts": 3,
+  "max_seconds": 6.0,
+  "max_tempo_multiplier": 1.1,
+  "max_pause_seconds": 0.4,
+  "min_words_per_minute": 130,
+  "max_words_per_minute": 265,
+  "max_word_error_rate": 0.2,
+  "target_rms_dbfs": -24.0
+}

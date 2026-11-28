@@ -23,7 +23,13 @@ queued → running → review → approved / rejected
              └→ cancelled (at a checkpoint)
 ```
 
-The stages are script, voice, portrait when needed, video, editing, QA and completion. Each job keeps a complete snapshot of product/creator inputs, the model route, seed and experiment arm. Later product edits do not silently change queued jobs.
+The stages are script, voice, portrait when needed, video, optional lip sync, editing, QA and completion. Each job keeps a complete snapshot of product/creator inputs, the model route, seed and experiment arm. Later product edits do not silently change queued jobs.
+
+On the Windows GPU host, start with `./start.ps1 -LipSync` to enable **Refine lip sync with local LatentSync** in production batches. Use it on a talking-video route, or select **Product footage remix** and attach one approved talking video. The pass uses the batch voiceover, runs directly on the GPU, and caches results by the content of both inputs. The job review links to the footage before the pass.
+
+For LTX clips from Colab or another existing render, run `./scripts/lip-sync.ps1 -Video path/to/clip.mp4 -Output path/to/synced.mp4`. It uses the embedded audio unless you pass `-Audio path/to/voiceover.wav`. The GPU worker downloads the checkpoints on first use and keeps them in its local model volume.
+
+The current face detector uses InsightFace's research-use weights. Its license applies to commercial deployment of this pass. [InsightFace model terms](https://github.com/deepinsight/insightface#license)
 
 Transient errors retry with backoff up to `UGC_MAX_ATTEMPTS`. Paid stages retain provider IDs. After losing a response during submission, the job enters **Needs attention**, rather than buying another generation. Review its entry in Models & setup → Provider requests:
 
@@ -90,7 +96,7 @@ python scripts/ugc.py state
 Get product and creator IDs from `state`. Generate a spec without spending anything:
 
 ```bash
-python scripts/benchmark.py --product PRODUCT_ID --creator CREATOR_ID --models fabric-480 fabric-720 --replicates 10 --budget 75 --output benchmark.json
+python scripts/benchmark.py --product PRODUCT_ID --creator CREATOR_ID --models infinitetalk --replicates 1 --budget APPROVED_BATCH_BUDGET --output benchmark.json
 python scripts/ugc.py generate --spec benchmark.json --key model-pilot-001
 python scripts/ugc.py watch BATCH_ID
 python scripts/ugc.py export BATCH_ID --output exports
@@ -144,7 +150,7 @@ Generated clips and model caches accumulate. There is no automatic deletion of a
 | Sign-in fails | Read `UGC_TOKEN` from `.env`; recreate API after changing it |
 | GPU runtime unavailable | Verify `nvidia-smi`, NVIDIA Container Toolkit / WSL2 integration |
 | GPU OOM | Reduce Wan resolution/frames; stop other GPU applications; keep one GPU job |
-| Portrait setup fails | Set FAL_KEY or upload an approved creator reference |
+| Portrait setup fails | Upload an approved creator reference or configure UGC_PORTRAIT_URL |
 | Paid request uncertain | Reconcile its existing provider ID; do not clear it blindly |
 | No exported videos | Approve finished clips; demo export needs explicit demo inclusion |
 | Captions drift | Review approximate timing; edit exported SRT or add a forced-alignment adapter |

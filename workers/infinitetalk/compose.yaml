@@ -11,7 +11,10 @@ services:
               capabilities: [gpu]
     environment:
       UGC_WORKER_TOKEN: ${UGC_WORKER_TOKEN:?Set a long worker token}
+      AVATAR_QUANT: ${AVATAR_QUANT:-}
       AVATAR_STEPS: ${AVATAR_STEPS:-40}
+      AVATAR_SIZE: ${AVATAR_SIZE:-infinitetalk-480}
+      AVATAR_PERSISTENT_PARAMS: ${AVATAR_PERSISTENT_PARAMS:-0}
     ports: ["127.0.0.1:8092:8092"]
     volumes:
       - models:/models

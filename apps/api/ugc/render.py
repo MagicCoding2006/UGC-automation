@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 from . import config
 from .creative import caption_chunks, caption_text
 from .providers import duration, probe, run
+from .registry import MODELS
 
 
 def font(size):
@@ -75,7 +76,15 @@ def render(job, script, audio, footage, assets):
     """Normalize clips before concat: bounded RAM and reliable mixed input types."""
     directory = config.MEDIA / job['id']
     directory.mkdir(exist_ok=True)
-    seconds = duration(audio) + .25
+    speech_seconds = duration(audio)
+    seconds = speech_seconds + .25
+    talking = bool(footage) and (MODELS[job['spec']['model']]['type'] == 'talking' or job['spec'].get('lip_sync'))
+    if talking:
+        source = probe(footage)
+        video = next((stream for stream in source['streams'] if stream['codec_type'] == 'video'), {})
+        video_seconds = float(video.get('duration') or source['format']['duration'])
+        if not video or speech_seconds - video_seconds > .5:
+            raise ValueError('Talking footage does not cover the recorded speech')
     width = config.RESOLUTION
     height = round(width * 16 / 9 / 2) * 2
     if width not in (360, 480, 720, 1080):
@@ -103,8 +112,14 @@ def render(job, script, audio, footage, assets):
         if not footage and not still:
             source_duration = duration(source)
             offset = rng.uniform(0, max(0, source_duration-min(length,3)))
-        inputs = ['-loop', '1', '-i', source] if still else ['-stream_loop', '-1', '-ss', str(offset), '-i', source]
+        if still:
+            inputs = ['-loop', '1', '-i', source]
+        else:
+            inputs = [] if talking and source == footage else ['-stream_loop', '-1']
+            inputs.extend(['-ss', str(offset), '-i', source])
         filters = f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps=30'
+        if talking and source == footage:
+            filters += ',tpad=stop_mode=clone:stop_duration=1'
         if still:
             # Slow, seeded pan/zoom creates fresh edits without new GPU inference.
             direction = rng.choice(('in','out'))

@@ -1,0 +1,27 @@
+services:
+  api:
+    environment:
+      UGC_LIPSYNC_RUNNER: /opt/lipsync/render.py
+  worker:
+    image: reelforge/lipsync:local
+    build:
+      context: .
+      dockerfile: workers/lipsync/Dockerfile
+      args:
+        LIPSYNC_BASE_IMAGE: ${UGC_LIPSYNC_BASE_IMAGE:-pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel}
+    environment:
+      UGC_LIPSYNC_RUNNER: /opt/lipsync/render.py
+      UGC_WORKER_CONCURRENCY: "1"
+      UGC_RUN_AS_STUDIO: "1"
+    volumes:
+      - lipsync-models:/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+volumes:
+  lipsync-models:
+    name: reelforge_ghk_lipsync

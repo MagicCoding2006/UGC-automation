@@ -3,7 +3,7 @@ import os
 import time
 from itertools import product as cartesian
 from . import config, db
-from .registry import MODELS
+from .registry import AVATAR_SETTINGS, MODELS
 from .schemas import Batch
 from .creative import cache_key
 
@@ -14,8 +14,9 @@ def quote(spec):
         model = MODELS[model_id]
         speech = 0 if model_id == 'demo' else .03
         unit = spec.duration * model['rate'] * 1.2 + speech
-        if model_id == 'infinitetalk':
-            unit += float(os.getenv('UGC_GPU_HOURLY', '.75'))
+        if model_id in AVATAR_SETTINGS:
+            _, _, rate_env, default_rate = AVATAR_SETTINGS[model_id]
+            unit += float(os.getenv(rate_env, default_rate))
         if model_id == 'wan-local':
             unit += float(os.getenv('UGC_LOCAL_HOURLY', '.10'))
         costs.append(unit)
@@ -30,7 +31,7 @@ def make_batch(spec: Batch, idempotency=None):
     batch_id = idempotency or db.uid('batch_')
     existing = db.one('SELECT * FROM batches WHERE id=?', (batch_id,))
     if existing:
-        if existing['spec'] != spec.model_dump():
+        if Batch.model_validate(existing['spec']) != spec:
             raise ValueError('Idempotency key already belongs to a different batch request')
         return existing
     product = db.one('SELECT * FROM products WHERE id=?', (spec.product_id,))
@@ -44,8 +45,17 @@ def make_batch(spec: Batch, idempotency=None):
         raise ValueError('Each source asset must be approved for this product')
     if any(m == 'remix' for m in spec.models) and not assets:
         raise ValueError('Remix needs at least one approved product image or video')
+    if spec.lip_sync:
+        if not os.getenv('UGC_LIPSYNC_RUNNER'):
+            raise ValueError('Enable the local LatentSync worker before selecting lip sync.')
+        if any(m != 'remix' and MODELS[m]['type'] != 'talking' for m in spec.models):
+            raise ValueError('LatentSync needs a talking-video route or an approved talking clip.')
+        if 'remix' in spec.models and (len(assets) != 1 or assets[0]['kind'] != 'video'):
+            raise ValueError('For a lip-sync remix, select exactly one approved talking video.')
     if config.MODE == 'demo' and any(m != 'demo' for m in spec.models):
         raise ValueError('Demo mode permits only the preview renderer. Set UGC_MODE=production for real providers.')
+    if any(m != 'demo' for m in spec.models) and os.getenv('UGC_TTS_PROVIDER', 'local') == 'fal' and not os.getenv('FAL_KEY'):
+        raise ValueError('Set UGC_TTS_PROVIDER=local to use Kokoro without fal')
     for m in spec.models:
         if m.startswith('fabric') and not os.getenv('FAL_KEY'):
             raise ValueError('FAL_KEY is missing')
@@ -53,8 +63,17 @@ def make_batch(spec: Batch, idempotency=None):
             raise ValueError('UGC_COMFY_URL is missing')
         if m == 'infinitetalk' and not os.getenv('UGC_AVATAR_URL') and os.getenv('UGC_AVATAR_TRANSPORT')!='runpod':
             raise ValueError('UGC_AVATAR_URL is missing')
-        if MODELS[m]['type'] == 'talking' and not os.getenv('FAL_KEY') and any(not c['data'].get('reference_asset_id') for c in creators):
-            raise ValueError('Upload creator reference portraits or set FAL_KEY to generate them')
+        if m == 'echomimic-flash' and not os.getenv('UGC_ECHO_URL'):
+            raise ValueError('UGC_ECHO_URL is missing')
+        if MODELS[m]['type'] == 'talking':
+            for creator in creators:
+                reference = creator['data'].get('reference_asset_id')
+                if reference:
+                    asset = db.one("SELECT id FROM assets WHERE id=? AND approved=1 AND kind='image'", (reference,))
+                    if not asset:
+                        raise ValueError('Creator reference must be an approved image')
+                elif not os.getenv('UGC_PORTRAIT_URL'):
+                    raise ValueError('Upload approved creator reference portraits or configure UGC_PORTRAIT_URL')
     if spec.experiment not in ('model', 'mixed') and len(spec.models) > 1:
         raise ValueError('Choose a model experiment or mixed exploration to compare multiple models')
     estimate = quote(spec)
@@ -67,7 +86,7 @@ def make_batch(spec: Batch, idempotency=None):
         concurrent_existing = c.execute('SELECT * FROM batches WHERE id=?',(batch_id,)).fetchone()
         if concurrent_existing:
             previous = db.decode(concurrent_existing)
-            if previous['spec'] != spec.model_dump():
+            if Batch.model_validate(previous['spec']) != spec:
                 raise ValueError('Idempotency key already belongs to a different batch request')
             return previous
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?)', (batch_id, spec.name, spec.product_id, spec.model_dump_json(), spec.budget, now))
@@ -88,9 +107,15 @@ def make_batch(spec: Batch, idempotency=None):
                 model=model_id, hook_index=hook, seed=(spec.seed+replicate) % 2147483647,
                 duration=spec.duration, caption_style=spec.caption_style, asset_ids=spec.asset_ids,
                 experiment=spec.experiment, arm=model_id if spec.experiment=='model' else str(hook if spec.experiment=='hook' else creator_idx),
-                replicate=replicate, mode=config.MODE)
-            payload['model_config'] = MODELS[model_id]
-            payload['qualification_key'] = cache_key(product['data'],creators[creator_idx]['data'],MODELS[model_id])
+                replicate=replicate, mode=config.MODE, lip_sync=spec.lip_sync)
+            model_config = MODELS[model_id]
+            if model_id in AVATAR_SETTINGS:
+                profile = os.getenv(AVATAR_SETTINGS[model_id][1])
+                if profile:
+                    model_config = dict(model_config, profile=profile)
+            payload['model_config'] = model_config
+            qualification = (product['data'], creators[creator_idx]['data'], model_config)
+            payload['qualification_key'] = cache_key(*qualification, 'latentsync-1.5') if spec.lip_sync else cache_key(*qualification)
             c.execute('INSERT INTO jobs(id,batch_id,spec,created,updated) VALUES(?,?,?,?,?)',
                 (db.uid('clip_'), batch_id, json.dumps(payload), now+i*.0001, now))
     return db.one('SELECT * FROM batches WHERE id=?', (batch_id,))

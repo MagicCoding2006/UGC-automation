@@ -18,6 +18,7 @@ def workspace(tmp_path,monkeypatch):
     monkeypatch.setattr(config,'TOKEN','')
     monkeypatch.setattr(config,'DAILY_BUDGET',25)
     monkeypatch.setattr(config,'RESOLUTION',360)
+    monkeypatch.setenv('UGC_SHARED_GPU', 'false')
     config.MEDIA.mkdir()
     db.initialize()
     return tmp_path

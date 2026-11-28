@@ -24,19 +24,7 @@ Initial Docker builds and model downloads take longer than five minutes on many 
 
 ## Enable realistic talking videos
 
-Set these in `.env`:
-
-```dotenv
-UGC_MODE=production
-FAL_KEY=your_fal_key
-UGC_TTS_PROVIDER=fal
-```
-
-```bash
-docker compose up -d --build api worker
-```
-
-This connects **Kokoro speech → FLUX portrait → Fabric audio-driven talking video → FFmpeg edit → QA → review → export**. Upload real product photos or clips and approve their usage rights to insert accurate product cutaways. Generate the first 3–10 videos before attempting a large batch.
+Follow [Deployment](docs/DEPLOYMENT.md) to connect CPU Kokoro to the local EchoMimicV3 Flash worker or a rented InfiniteTalk Pod. Use an approved creator portrait for the first test, or enable the ComfyUI SDXL portrait profile for automatic generation. Upload approved product footage for accurate cutaways.
 
 For inexpensive remixes, choose **Product footage remix** with approved product assets. This generates a fresh voiceover and a seeded edit without paying for new talking footage. It does not lip-sync an existing person. Wan B-roll also has voiceover, rather than a talking face.
 
@@ -46,7 +34,7 @@ For inexpensive remixes, choose **Product footage remix** with approved product 
 | --- | --- |
 | Frontend | Dashboard, product/creator editors, uploads, batch builder, paginated videos, review, experiments, analytics, schedules, model configuration, provider reconciliation |
 | Creative | Hook drafts from approved facts, original fictional creator invention, approved-copy script assembly; optional local Ollama claim selection; stable portraits and voices |
-| Generation | Free CPU demo; hosted Kokoro / FLUX / Fabric; included CPU Kokoro, ComfyUI/Wan and InfiniteTalk HTTP/RunPod workers |
+| Generation | CPU demo, CPU Kokoro, ComfyUI SDXL and Wan, EchoMimicV3 Flash, InfiniteTalk HTTP/RunPod, optional legacy Fabric |
 | Editing | Vertical H.264/AAC, product cutaways, seeded remix order/offsets/pan/zoom, burned captions, SRT, audio loudness normalization, visible AI label |
 | Jobs | SQLite WAL queue, atomic claims, leases, heartbeats, retries, cancellation checkpoints, cached stages, retained provider request IDs |
 | Cost control | Atomic batch/daily reservations; ambiguous paid submissions stop for reconciliation; failures retain costs; actual bills can replace estimates |
@@ -65,10 +53,11 @@ For inexpensive remixes, choose **Product footage remix** with approved product 
 | Hosted hybrid | Control app on your PC, inference on fal | Fastest path to realistic talking clips |
 | Local voice + hosted video | CPU Kokoro + fal Fabric | Avoid per-request hosted speech cost |
 | 5070 B-roll | ComfyUI/Wan 5B, 480×832, 81 frames, CPU offload | Benchmark low-cost product motion; 720p final output is upscaled |
+| 5070 talking video | EchoMimicV3 Flash with Kokoro and an approved portrait | Test audio-driven creator animation without rental fees |
 | Dedicated avatar GPU | Included InfiniteTalk worker; start on a 48+ GB GPU with 64+ GB RAM | Compare measured accepted-video cost against hosted services |
 | Serverless avatar GPU | Included RunPod handler, 0 active / 1 maximum worker initially | Stop paying for idle GPU time, with cold-start and storage tradeoffs |
 
-Keep `UGC_WORKER_CONCURRENCY=1` on the 5070. Large video and language models should not occupy that GPU simultaneously. The local Wan workflow uses only ComfyUI core nodes, pinned model revisions, tiled decoding and CPU VAE.
+Keep `UGC_WORKER_CONCURRENCY=1` on the 5070. Large video and language models share the GPU sequentially. The Wan workflow uses ComfyUI core nodes, pinned model revisions and tiled decoding, with a CPU VAE option for low VRAM.
 
 ## Costs
 
@@ -86,7 +75,7 @@ apps/api/ugc/             API, queue, pipeline, experiments, analytics
 apps/api/tests/           Behavioral, concurrency, worker-contract and render tests
 workers/voice/            CPU Kokoro service
 workers/comfyui/          Pinned low-VRAM Wan 5B deployment
-workers/infinitetalk/     Dedicated HTTP + RunPod Serverless avatar workers
+workers/infinitetalk/     EchoMimicV3 and InfiniteTalk avatar workers
 scripts/                 Launch, CLI, benchmark, health and backup helpers
 skills/                  Portable project-specific Codex / Claude skills
 docs/                    Setup, operation, economics, architecture, sources
